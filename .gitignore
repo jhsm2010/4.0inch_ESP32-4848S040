@@ -1,0 +1,26 @@
+# 厂家参考资料（体积大，本地保留，不入版本库）
+/4.0inch_ESP32-4848S040/
+
+# 密钥（本地保留，不入版本库）
+firmware/secrets.yaml
+firmware_arduino/ESP32_4848S040_Dashboard/secrets.h
+
+# 构建产物 / 编译日志 / 依赖 / 临时快照
+firmware_arduino/bin/
+firmware_arduino/ESP32_4848S040_Dashboard/bin/
+compile_log*.txt
+**/node_modules/
+**/.esphome/
+**/.pioenvs/
+**/__pycache__/
+*.pyc
+*.log
+webview_server/preview_frame.jpg
+webview_server/server_test.log
+
+# 个人实拍照片（bug 证据，本地保留）
+*.heic
+
+# 字体旧版备份 / IDE 用户状态（本地保留）
+firmware_arduino/ESP32_4848S040_Dashboard/tools/font_backup/
+*.xcuserstate

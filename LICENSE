@@ -1,0 +1,31 @@
+个人免费 / 商用授权许可 (Personal Free / Commercial License Required)
+Copyright (c) 2026 jhsm2010. All rights reserved.
+
+一、个人与非商业使用（免费）
+1. 任何个人出于学习、研究、实验、个人爱好、家庭自用等非商业目的，均可免费使用、
+   复制、修改、编译、烧录本仓库的固件、服务端代码与文档，并可在个人设备间分发。
+2. 非商业性的教学、课堂演示、个人博客/视频评测（不以营利为目的）亦属免费范围。
+3. 免费使用须保留本许可声明与版权 notices；修改后的版本须注明改动。
+
+二、商业使用（需另行授权）
+1. 任何商业目的的使用均须事先取得版权持有人的书面商业授权，包括但不限于：
+   将本代码或其衍生作品用于销售的产品/方案、付费服务、商业项目交付、
+   企业内部生产经营系统、以营利为目的的集成或再分发。
+2. 商业授权的范围、费用与期限由双方另行签订授权协议确定；未经书面授权的商业使用
+   视为侵权。
+3. 商业授权咨询：请通过本仓库 GitHub Issues 或 Gitee 仓库联系版权持有人。
+
+三、第三方组件
+本仓库包含的第三方库（LVGL、Arduino_GFX、JPEGDEC、Touch_GT911 等）各自遵循其原有
+许可证（见各库目录内 LICENSE / library.properties），本许可仅约束本项目原创代码与文档。
+
+四、免责声明
+本软件按“现状”提供，不附带任何明示或暗示的担保。使用本软件（尤其涉及继电器、
+强电控制与家庭自动化）的风险由使用者自行承担；作者不对任何直接或间接损失负责。
+
+--- English summary ---
+Personal, non-commercial use (study, research, hobby, home self-use) is FREE.
+Any COMMERCIAL use (products for sale, paid services, business delivery,
+profit-oriented integration or redistribution) requires a prior written
+commercial license from the copyright holder. Contact via repository issues.
+Third-party libraries keep their own licenses. Provided "AS IS", no warranty.

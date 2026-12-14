@@ -1,0 +1,1442 @@
+# ============================================================================
+#  ESP32-4848S040 4.0" 480x480 智能中控面板固件
+#  框架参考 T5_Dashboard（天气/环境/控制/能源/设置 五页 + 顶栏 + 底部导航）
+#  能力：原生 OTA + 网页 OTA / web_server 网页配置 / Home Assistant 原生 API
+#  硬件：ESP32-S3-WROOM-1 N16R8 + ST7701S RGB 屏 + GT911 触摸 + 3 路继电器
+# ============================================================================
+
+substitutions:
+  name: "esp32-4848s040"
+  friendly_name: "4.0寸智能面板"
+  device_description: "ESP32-4848S040 480x480 触摸中控面板（LVGL + HA + OTA + Web 配置）"
+  project_name: "jhsm2010.ESP32_4848S040_Dashboard"
+  project_version: "1.0.0"
+
+  # 天气（Open-Meteo 免 Key，示例城市）
+  weather_lat: "39.9000"
+  weather_lon: "116.4000"
+  weather_city: "示例城市"
+
+  # ---- Home Assistant 实体（与 T5_Dashboard 保持一致，可按需修改）----
+  ha_living_temp: "sensor.example_living_temperature"
+  ha_living_humi: "sensor.example_living_humidity"
+  ha_pm25: "sensor.example_pm25"
+  ha_printer_power: "sensor.example_plug_power"
+  ha_printer_energy: "sensor.example_plug_energy_today"
+  ha_illumination: "sensor.example_illumination"
+  ha_ups_battery: "sensor.ups_battery_charge"
+  ha_living_light: "switch.example_living_light"
+  ha_bedroom_light: "switch.example_bedroom_light"
+
+esphome:
+  name: "${name}"
+  friendly_name: "${friendly_name}"
+  comment: "${device_description}"
+  project:
+    name: "${project_name}"
+    version: "${project_version}"
+  platformio_options:
+    board_build.flash_mode: dio
+  includes:
+    - weather_helper.h
+  on_boot:
+    priority: -100
+    then:
+      - delay: 8s
+      - script.execute: fetch_weather
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  cpu_frequency: 240MHz
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
+      CONFIG_ESP32S3_DATA_CACHE_LINE_64B: "y"
+      CONFIG_SPIRAM_FETCH_INSTRUCTIONS: y
+      CONFIG_SPIRAM_RODATA: y
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+  baud_rate: 115200
+  hardware_uart: UART0
+  level: INFO
+
+# ---- Home Assistant 原生 API（加入 ESPHome / HA 即靠它）----
+api:
+  encryption:
+    key: !secret api_encryption_key
+  # 面板独立运行（天气走 Open-Meteo），HA 断开不重启
+  reboot_timeout: 0s
+  on_client_connected:
+    then:
+      - lvgl.widget.update:
+          id: top_ha_icon
+          text_color: 0x34D399
+      - lvgl.label.update:
+          id: set_ha_state
+          text: "已连接"
+          text_color: 0x34D399
+  on_client_disconnected:
+    then:
+      - lvgl.widget.update:
+          id: top_ha_icon
+          text_color: 0x7D8FA9
+      - lvgl.label.update:
+          id: set_ha_state
+          text: "未连接"
+          text_color: 0x8FA3BF
+
+# ---- 远程 OTA：ESPHome 原生 OTA + 网页上传 OTA ----
+ota:
+  - platform: esphome
+    password: !secret ota_password
+  - platform: web_server
+
+# ---- 网页配置（浏览器打开 http://<设备IP>/）----
+# version 3 = WebSocket 实时推送：网页状态/日志/控制均经 WebSocket 即时刷新，无轮询
+web_server:
+  port: 80
+  version: 3
+  local: true
+  auth:
+    type: digest
+    username: !secret web_username
+    password: !secret web_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # 配网失败时开热点，浏览器连上后自动弹出配网页
+  ap:
+    ssid: "ESP32-4848S040"
+    password: !secret ap_password
+
+captive_portal:
+
+http_request:
+  id: http_client
+  timeout: 10s
+  useragent: "esphome-4848s040"
+  watchdog_timeout: 10s
+
+json:
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: "Asia/Shanghai"
+    servers:
+      - "ntp.aliyun.com"
+      - "ntp.tencent.com"
+      - "pool.ntp.org"
+    on_time_sync:
+      then:
+        - script.execute: update_date_labels
+
+# ============================================================================
+#  显示 / 触摸 / 背光 / 继电器
+# ============================================================================
+spi:
+  - id: lcd_spi
+    clk_pin: GPIO48
+    mosi_pin: GPIO47
+
+i2c:
+  - id: touch_bus
+    sda: GPIO19
+    scl: GPIO45
+    scan: false
+    frequency: 100kHz
+
+display:
+  - platform: mipi_rgb
+    model: GUITION-4848S040
+    id: my_display
+    spi_id: lcd_spi
+    update_interval: never
+    auto_clear_enabled: false
+    # 以下时序与厂家 Arduino demo（验证 OK）保持一致
+    color_order: BGR
+    invert_colors: false
+    spi_mode: MODE3
+    data_rate: 2MHz
+    pclk_frequency: 11MHz
+    pclk_inverted: false
+    hsync_pulse_width: 8
+    hsync_front_porch: 10
+    hsync_back_porch: 50
+    vsync_pulse_width: 8
+    vsync_front_porch: 10
+    vsync_back_porch: 20
+    # 厂家 demo 为 rotation 0（不镜像）；模型自带 180° 镜像会导致画面倒置+裁切，必须覆盖
+    transform:
+      mirror_x: false
+      mirror_y: false
+
+touchscreen:
+  - platform: gt911
+    id: my_touch
+    display: my_display
+    i2c_id: touch_bus
+    # 实测：ESPHome gt911 已按显示方向输出坐标，再加镜像会上下左右全反
+    transform:
+      mirror_x: false
+      mirror_y: false
+
+output:
+  - platform: ledc
+    pin: GPIO38
+    id: bl_pwm
+    frequency: 1000Hz
+
+light:
+  - platform: monochromatic
+    output: bl_pwm
+    name: "屏幕背光"
+    id: backlight
+    restore_mode: RESTORE_DEFAULT_ON
+    gamma_correct: 1.0
+
+switch:
+  # 板载 3 路继电器（引脚来自厂家 86switch demo）
+  - platform: gpio
+    pin: GPIO40
+    name: "继电器 1"
+    id: relay1
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      then:
+        - lvgl.widget.update:
+            id: btn_relay1
+            state:
+              checked: true
+    on_turn_off:
+      then:
+        - lvgl.widget.update:
+            id: btn_relay1
+            state:
+              checked: false
+  - platform: gpio
+    pin: GPIO2
+    name: "继电器 2"
+    id: relay2
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      then:
+        - lvgl.widget.update:
+            id: btn_relay2
+            state:
+              checked: true
+    on_turn_off:
+      then:
+        - lvgl.widget.update:
+            id: btn_relay2
+            state:
+              checked: false
+  - platform: gpio
+    pin: GPIO1
+    name: "继电器 3"
+    id: relay3
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      then:
+        - lvgl.widget.update:
+            id: btn_relay3
+            state:
+              checked: true
+    on_turn_off:
+      then:
+        - lvgl.widget.update:
+            id: btn_relay3
+            state:
+              checked: false
+  # 导入 HA 里的两路顶灯（状态实时同步，可反向控制）
+  - platform: homeassistant
+    id: sw_living
+    entity_id: "${ha_living_light}"
+    internal: true
+    on_turn_on:
+      then:
+        - lvgl.widget.update:
+            id: btn_living
+            state:
+              checked: true
+        - lvgl.widget.update:
+            id: btn_living_icon
+            text_color: 0xFBBF24
+    on_turn_off:
+      then:
+        - lvgl.widget.update:
+            id: btn_living
+            state:
+              checked: false
+        - lvgl.widget.update:
+            id: btn_living_icon
+            text_color: 0x8FA3BF
+  - platform: homeassistant
+    id: sw_bedroom
+    entity_id: "${ha_bedroom_light}"
+    internal: true
+    on_turn_on:
+      then:
+        - lvgl.widget.update:
+            id: btn_bedroom
+            state:
+              checked: true
+        - lvgl.widget.update:
+            id: btn_bedroom_icon
+            text_color: 0xFBBF24
+    on_turn_off:
+      then:
+        - lvgl.widget.update:
+            id: btn_bedroom
+            state:
+              checked: false
+        - lvgl.widget.update:
+            id: btn_bedroom_icon
+            text_color: 0x8FA3BF
+
+button:
+  - platform: restart
+    id: restart_btn
+    name: "重启面板"
+    internal: true
+
+# ============================================================================
+#  HA 传感器导入（实时推送上屏）
+# ============================================================================
+sensor:
+  - platform: homeassistant
+    id: living_temp
+    entity_id: "${ha_living_temp}"
+    internal: true
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: val_living_temp
+            text: !lambda |-
+              if (isnan(x)) return std::string("--");
+              return str_sprintf("%.1f°", x);
+  - platform: homeassistant
+    id: living_humi
+    entity_id: "${ha_living_humi}"
+    internal: true
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: val_living_humi
+            text: !lambda |-
+              if (isnan(x)) return std::string("--");
+              return str_sprintf("%.0f%%", x);
+  - platform: homeassistant
+    id: pm25
+    entity_id: "${ha_pm25}"
+    internal: true
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: val_pm25
+            text: !lambda |-
+              if (isnan(x)) return std::string("--");
+              return str_sprintf("%.0f", x);
+  - platform: homeassistant
+    id: illumination
+    entity_id: "${ha_illumination}"
+    internal: true
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: val_illum
+            text: !lambda |-
+              if (isnan(x)) return std::string("--");
+              return str_sprintf("%.0f lx", x);
+  - platform: homeassistant
+    id: ups_battery
+    entity_id: "${ha_ups_battery}"
+    internal: true
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: val_ups
+            text: !lambda |-
+              if (isnan(x)) return std::string("--");
+              return str_sprintf("%.0f%%", x);
+        - lvgl.bar.update:
+            id: bar_ups
+            value: !lambda "return isnan(x) ? 0 : (int)x;"
+        - lvgl.label.update:
+            id: val_ups_energy
+            text: !lambda |-
+              if (isnan(x)) return std::string("--");
+              return str_sprintf("%.0f%%", x);
+        - lvgl.bar.update:
+            id: bar_ups_energy
+            value: !lambda "return isnan(x) ? 0 : (int)x;"
+  - platform: homeassistant
+    id: printer_power
+    entity_id: "${ha_printer_power}"
+    internal: true
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: val_power
+            text: !lambda |-
+              if (isnan(x)) return std::string("--");
+              return str_sprintf("%.0f", x);
+        - lvgl.arc.update:
+            id: arc_power
+            value: !lambda "return isnan(x) ? 0 : (int)x;"
+  - platform: homeassistant
+    id: printer_energy
+    entity_id: "${ha_printer_energy}"
+    internal: true
+    on_value:
+      then:
+        - lvgl.label.update:
+            id: val_energy
+            text: !lambda |-
+              if (isnan(x)) return std::string("--");
+              return str_sprintf("%.2f", x);
+  - platform: wifi_signal
+    id: wifi_signal_db
+    name: "WiFi 信号"
+    update_interval: 30s
+    entity_category: diagnostic
+    internal: true
+    on_value:
+      then:
+        - lvgl.widget.update:
+            id: top_wifi_icon
+            text_color: !lambda |-
+              if (x > -60) return lv_color_hex(0x34D399);
+              if (x > -75) return lv_color_hex(0xFBBF24);
+              return lv_color_hex(0xFB7185);
+
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      id: wifi_ip
+      name: "IP 地址"
+      entity_category: diagnostic
+      internal: true
+      on_value:
+        then:
+          - lvgl.label.update:
+              id: set_ip
+              text: !lambda "return x;"
+    ssid:
+      id: wifi_ssid
+      name: "WiFi 名称"
+      entity_category: diagnostic
+      internal: true
+      on_value:
+        then:
+          - lvgl.label.update:
+              id: set_ssid
+              text: !lambda "return x;"
+
+# ============================================================================
+#  天气（Open-Meteo，框架同 T5_Dashboard）
+# ============================================================================
+globals:
+  - id: w_temp
+    type: float
+    initial_value: "NAN"
+  - id: w_feels
+    type: float
+    initial_value: "NAN"
+  - id: w_humi
+    type: int
+    initial_value: "-1"
+  - id: w_wind
+    type: float
+    initial_value: "NAN"
+  - id: w_code
+    type: int
+    initial_value: "-1"
+  - id: w_fc_code
+    type: int[3]
+    initial_value: "{-1, -1, -1}"
+  - id: w_fc_hi
+    type: float[3]
+    initial_value: "{NAN, NAN, NAN}"
+  - id: w_fc_lo
+    type: float[3]
+    initial_value: "{NAN, NAN, NAN}"
+
+script:
+  - id: fetch_weather
+    mode: single
+    then:
+      - http_request.get:
+          url: "https://api.open-meteo.com/v1/forecast?latitude=${weather_lat}&longitude=${weather_lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=Asia%2FShanghai&forecast_days=4"
+          capture_response: true
+          max_response_buffer_size: 16384
+          on_response:
+            then:
+              - lambda: |-
+                  if (response->status_code != 200) {
+                    ESP_LOGW("weather", "Open-Meteo HTTP %d", response->status_code);
+                    return;
+                  }
+                  bool ok = json::parse_json(body, [](JsonObject root) -> bool {
+                    JsonObject cur = root["current"];
+                    id(w_temp) = cur["temperature_2m"] | NAN;
+                    id(w_feels) = cur["apparent_temperature"] | NAN;
+                    id(w_humi) = cur["relative_humidity_2m"] | -1;
+                    id(w_wind) = cur["wind_speed_10m"] | NAN;
+                    id(w_code) = cur["weather_code"] | -1;
+                    JsonArray codes = root["daily"]["weather_code"];
+                    JsonArray his = root["daily"]["temperature_2m_max"];
+                    JsonArray los = root["daily"]["temperature_2m_min"];
+                    for (int i = 0; i < 3; i++) {
+                      id(w_fc_code)[i] = codes[i + 1] | -1;
+                      id(w_fc_hi)[i] = his[i + 1] | NAN;
+                      id(w_fc_lo)[i] = los[i + 1] | NAN;
+                    }
+                    return true;
+                  });
+                  if (!ok) ESP_LOGW("weather", "JSON parse failed");
+              - script.execute: update_weather_ui
+
+  - id: update_weather_ui
+    mode: restart
+    then:
+      - lvgl.label.update:
+          id: home_weather_icon
+          text: !lambda "return std::string(weather_icon(id(w_code)));"
+      - lvgl.label.update:
+          id: home_weather_temp
+          text: !lambda |-
+            if (isnan(id(w_temp))) return std::string("--°");
+            return str_sprintf("%.0f°", id(w_temp));
+      - lvgl.label.update:
+          id: home_weather_cond
+          text: !lambda |-
+            return std::string("${weather_city} · ") + weather_text(id(w_code));
+      - lvgl.label.update:
+          id: home_weather_detail
+          text: !lambda |-
+            char buf[96];
+            snprintf(buf, sizeof(buf), "体感 %.0f°  湿度 %d%%  风速 %.0f km/h",
+                     isnan(id(w_feels)) ? 0.0f : id(w_feels), id(w_humi),
+                     isnan(id(w_wind)) ? 0.0f : id(w_wind));
+            return std::string(buf);
+      - lvgl.label.update:
+          id: fc_icon_0
+          text: !lambda "return std::string(weather_icon(id(w_fc_code)[0]));"
+      - lvgl.label.update:
+          id: fc_icon_1
+          text: !lambda "return std::string(weather_icon(id(w_fc_code)[1]));"
+      - lvgl.label.update:
+          id: fc_icon_2
+          text: !lambda "return std::string(weather_icon(id(w_fc_code)[2]));"
+      - lvgl.label.update:
+          id: fc_temp_0
+          text: !lambda |-
+            if (isnan(id(w_fc_hi)[0])) return std::string("--");
+            return str_sprintf("%.0f° / %.0f°", id(w_fc_hi)[0], id(w_fc_lo)[0]);
+      - lvgl.label.update:
+          id: fc_temp_1
+          text: !lambda |-
+            if (isnan(id(w_fc_hi)[1])) return std::string("--");
+            return str_sprintf("%.0f° / %.0f°", id(w_fc_hi)[1], id(w_fc_lo)[1]);
+      - lvgl.label.update:
+          id: fc_temp_2
+          text: !lambda |-
+            if (isnan(id(w_fc_hi)[2])) return std::string("--");
+            return str_sprintf("%.0f° / %.0f°", id(w_fc_hi)[2], id(w_fc_lo)[2]);
+
+  - id: update_date_labels
+    mode: restart
+    then:
+      - lvgl.label.update:
+          id: top_date
+          text: !lambda |-
+            auto t = id(sntp_time).now();
+            if (!t.is_valid()) return std::string("日期待同步");
+            static const char *wd[] = {"日", "一", "二", "三", "四", "五", "六"};
+            return str_sprintf("%d月%d日 周%s", t.month, t.day_of_month, wd[t.day_of_week - 1]);
+      - lvgl.label.update:
+          id: home_date
+          text: !lambda |-
+            auto t = id(sntp_time).now();
+            if (!t.is_valid()) return std::string("日期待同步");
+            static const char *wd[] = {"日", "一", "二", "三", "四", "五", "六"};
+            return str_sprintf("%d年%d月%d日  星期%s", t.year, t.month, t.day_of_month, wd[t.day_of_week - 1]);
+
+interval:
+  - interval: 1s
+    then:
+      - lvgl.label.update:
+          id: top_time
+          text: !lambda |-
+            auto t = id(sntp_time).now();
+            if (!t.is_valid()) return std::string("--:--");
+            return str_sprintf("%02d:%02d", t.hour, t.minute);
+      - lvgl.label.update:
+          id: home_clock
+          text: !lambda |-
+            auto t = id(sntp_time).now();
+            if (!t.is_valid()) return std::string("--:--");
+            return str_sprintf("%02d:%02d", t.hour, t.minute);
+  - interval: 15min
+    then:
+      - script.execute: fetch_weather
+
+# ============================================================================
+#  字体（中文黑体子集 + MDI 图标；glyphs 由 tools/make_glyphs.py 生成）
+# ============================================================================
+font:
+  - file: "fonts/simhei.ttf"
+    id: cn16
+    size: 16
+    bpp: 4
+    glyphs: !include fonts/glyphs_cn.yaml
+    extras:
+      - file: "fonts/materialdesignicons-webfont.ttf"
+        glyphs: &mdi_glyphs
+          - "\U000F02DC" # home
+          - "\U000F050F" # thermometer
+          - "\U000F058E" # water-percent
+          - "\U000F0D43" # air-filter
+          - "\U000F05A8" # white-balance-sunny
+          - "\U000F0079" # battery
+          - "\U000F0241" # flash
+          - "\U000F06A5" # power-plug
+          - "\U000F0335" # lightbulb
+          - "\U000F0769" # ceiling-light
+          - "\U000F0493" # cog
+          - "\U000F0450" # restart
+          - "\U000F05A9" # wifi
+          - "\U000F07D0" # home-assistant
+          - "\U000F0599" # weather-sunny
+          - "\U000F0595" # weather-partly-cloudy
+          - "\U000F0590" # weather-cloudy
+          - "\U000F0597" # weather-rainy
+          - "\U000F0596" # weather-pouring
+          - "\U000F067E" # weather-lightning-rainy
+          - "\U000F0598" # weather-snowy
+          - "\U000F0591" # weather-fog
+          - "\U000F042A" # printer
+          - "\U000F032A" # leaf
+          - "\U000F0425" # power
+  - file: "fonts/simhei.ttf"
+    id: cn20
+    size: 20
+    bpp: 4
+    glyphs: !include fonts/glyphs_cn.yaml
+  - file: "fonts/simhei.ttf"
+    id: cn24
+    size: 24
+    bpp: 4
+    glyphs: !include fonts/glyphs_cn.yaml
+  - file: "fonts/simhei.ttf"
+    id: cn48
+    size: 48
+    bpp: 4
+    glyphs: !include fonts/glyphs_cn.yaml
+  - file: "fonts/simhei.ttf"
+    id: digit96
+    size: 96
+    bpp: 4
+    glyphs: "0123456789:-"
+  - file: "fonts/materialdesignicons-webfont.ttf"
+    id: mdi24
+    size: 24
+    bpp: 4
+    glyphs: *mdi_glyphs
+  - file: "fonts/materialdesignicons-webfont.ttf"
+    id: mdi64
+    size: 64
+    bpp: 4
+    glyphs: *mdi_glyphs
+
+# ============================================================================
+#  LVGL 界面：顶栏 + 底部五页导航（深色主题）
+# ============================================================================
+lvgl:
+  # 全帧缓冲驻留 PSRAM + 60fps 刷新；状态变化经事件立即重绘，无轮询延迟
+  buffer_size: 100%
+  update_interval: 16ms
+  displays:
+    - my_display
+  touchscreens:
+    - my_touch
+  bg_color: 0x070B14
+  style_definitions:
+    - id: card_style
+      bg_color: 0x101828
+      bg_opa: COVER
+      radius: 18
+      border_width: 1
+      border_color: 0x1E293B
+      pad_all: 14
+      shadow_width: 12
+      shadow_color: 0x000000
+      shadow_opa: 25%
+      shadow_ofs_y: 4
+    - id: title_style
+      text_font: cn16
+      text_color: 0x8FA3BF
+    - id: value_style
+      text_font: cn48
+      text_color: 0xF8FAFC
+  widgets:
+    # ---------------- 顶栏 ----------------
+    - obj:
+        id: top_bar
+        width: 480
+        height: 56
+        align: TOP_MID
+        bg_color: 0x070B14
+        bg_opa: COVER
+        border_width: 1
+        border_color: 0x1E293B
+        border_side: BOTTOM
+        pad_left: 14
+        pad_right: 14
+        layout:
+          type: flex
+          flex_flow: ROW
+          flex_align_main: START
+          flex_align_cross: CENTER
+          pad_column: 10
+        widgets:
+          - label:
+              id: top_time
+              text_font: cn24
+              text_color: 0xF8FAFC
+              text: "--:--"
+          - label:
+              id: top_date
+              text_font: cn16
+              text_color: 0x8FA3BF
+              text: "日期待同步"
+          - obj:
+              width: 10
+              height: 10
+              bg_opa: TRANSP
+              border_width: 0
+              flex_grow: 1
+          - label:
+              id: top_wifi_icon
+              text_font: mdi24
+              text_color: 0x7D8FA9
+              text: "\U000F05A9"
+          - label:
+              id: top_ha_icon
+              text_font: mdi24
+              text_color: 0x7D8FA9
+              text: "\U000F07D0"
+    # ---------------- 五页导航 ----------------
+    - tabview:
+        id: main_tabs
+        y: 56
+        width: 480
+        height: 424
+        position: BOTTOM
+        size: 16%
+        tab_style:
+          bg_color: 0x0A101D
+          bg_opa: COVER
+          border_width: 1
+          border_color: 0x1E293B
+          border_side: TOP
+          pad_all: 0
+          items:
+            text_font: cn16
+            text_color: 0x7D8FA9
+            bg_color: 0x0A101D
+            bg_opa: COVER
+            radius: 0
+            checked:
+              text_color: 0x38BDF8
+              bg_color: 0x13203A
+        content_style:
+          bg_color: 0x070B14
+          bg_opa: COVER
+          pad_all: 10
+          scrollbar_mode: "OFF"
+        tabs:
+          # ============ 主页：时钟 + 天气 ============
+          - name: "\U000F02DC 主页"
+            id: tab_home
+            scrollbar_mode: "OFF"
+            scroll_dir: NONE
+            widgets:
+              - label:
+                  id: home_clock
+                  text_font: digit96
+                  text_color: 0xF8FAFC
+                  align: TOP_MID
+                  y: -6
+                  text: "--:--"
+              - label:
+                  id: home_date
+                  text_font: cn20
+                  text_color: 0x8FA3BF
+                  align: TOP_MID
+                  y: 96
+                  text: "日期待同步"
+              - obj:
+                  id: weather_card
+                  styles: card_style
+                  width: 100%
+                  height: 124
+                  align: TOP_MID
+                  y: 122
+                  layout:
+                    type: flex
+                    flex_flow: ROW
+                    flex_align_cross: CENTER
+                    pad_column: 14
+                  widgets:
+                    - label:
+                        id: home_weather_icon
+                        text_font: mdi64
+                        text_color: 0x38BDF8
+                        text: "\U000F0590"
+                    - obj:
+                        width: 250
+                        height: 96
+                        bg_opa: TRANSP
+                        border_width: 0
+                        pad_all: 0
+                        layout:
+                          type: flex
+                          flex_flow: COLUMN
+                        widgets:
+                          - label:
+                              id: home_weather_temp
+                              text_font: cn48
+                              text_color: 0xF8FAFC
+                              text: "--°"
+                          - label:
+                              id: home_weather_cond
+                              text_font: cn20
+                              text_color: 0x38BDF8
+                              text: "${weather_city} · --"
+                          - label:
+                              id: home_weather_detail
+                              text_font: cn16
+                              text_color: 0x8FA3BF
+                              text: "体感 --  湿度 --  风速 --"
+              - obj:
+                  id: forecast_row
+                  width: 100%
+                  height: 72
+                  align: TOP_MID
+                  y: 254
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  layout:
+                    type: flex
+                    flex_flow: ROW
+                    pad_column: 8
+                  widgets:
+                    - obj:
+                        styles: card_style
+                        width: 32%
+                        height: 72
+                        pad_all: 6
+                        layout:
+                          type: flex
+                          flex_flow: COLUMN
+                          flex_align_main: CENTER
+                          flex_align_cross: CENTER
+                        widgets:
+                          - label:
+                              text_font: cn16
+                              text_color: 0x8FA3BF
+                              text: "明天"
+                          - label:
+                              id: fc_icon_0
+                              text_font: mdi24
+                              text_color: 0xF8FAFC
+                              text: "\U000F0590"
+                          - label:
+                              id: fc_temp_0
+                              text_font: cn16
+                              text_color: 0xF8FAFC
+                              text: "--"
+                    - obj:
+                        styles: card_style
+                        width: 32%
+                        height: 72
+                        pad_all: 6
+                        layout:
+                          type: flex
+                          flex_flow: COLUMN
+                          flex_align_main: CENTER
+                          flex_align_cross: CENTER
+                        widgets:
+                          - label:
+                              text_font: cn16
+                              text_color: 0x8FA3BF
+                              text: "后天"
+                          - label:
+                              id: fc_icon_1
+                              text_font: mdi24
+                              text_color: 0xF8FAFC
+                              text: "\U000F0590"
+                          - label:
+                              id: fc_temp_1
+                              text_font: cn16
+                              text_color: 0xF8FAFC
+                              text: "--"
+                    - obj:
+                        styles: card_style
+                        width: 32%
+                        height: 72
+                        pad_all: 6
+                        layout:
+                          type: flex
+                          flex_flow: COLUMN
+                          flex_align_main: CENTER
+                          flex_align_cross: CENTER
+                        widgets:
+                          - label:
+                              text_font: cn16
+                              text_color: 0x8FA3BF
+                              text: "大后天"
+                          - label:
+                              id: fc_icon_2
+                              text_font: mdi24
+                              text_color: 0xF8FAFC
+                              text: "\U000F0590"
+                          - label:
+                              id: fc_temp_2
+                              text_font: cn16
+                              text_color: 0xF8FAFC
+                              text: "--"
+          # ============ 环境：传感器卡片 ============
+          - name: "\U000F050F 环境"
+            id: tab_env
+            scrollbar_mode: "OFF"
+            scroll_dir: NONE
+            layout:
+              type: flex
+              flex_flow: COLUMN
+              pad_row: 8
+            widgets:
+              - obj:
+                  width: 100%
+                  height: 104
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  layout:
+                    type: flex
+                    flex_flow: ROW
+                    pad_column: 8
+                  widgets:
+                    - obj:
+                        styles: card_style
+                        width: 49%
+                        height: 104
+                        widgets:
+                          - label:
+                              styles: title_style
+                              text: "\U000F050F 客厅温度"
+                              align: TOP_LEFT
+                          - label:
+                              id: val_living_temp
+                              styles: value_style
+                              text: "--"
+                              align: BOTTOM_LEFT
+                    - obj:
+                        styles: card_style
+                        width: 49%
+                        height: 104
+                        widgets:
+                          - label:
+                              styles: title_style
+                              text: "\U000F058E 客厅湿度"
+                              align: TOP_LEFT
+                          - label:
+                              id: val_living_humi
+                              styles: value_style
+                              text: "--"
+                              align: BOTTOM_LEFT
+              - obj:
+                  width: 100%
+                  height: 104
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  layout:
+                    type: flex
+                    flex_flow: ROW
+                    pad_column: 8
+                  widgets:
+                    - obj:
+                        styles: card_style
+                        width: 49%
+                        height: 104
+                        widgets:
+                          - label:
+                              styles: title_style
+                              text: "\U000F0D43 PM2.5"
+                              align: TOP_LEFT
+                          - label:
+                              id: val_pm25
+                              styles: value_style
+                              text: "--"
+                              align: BOTTOM_LEFT
+                          - label:
+                              text_font: cn16
+                              text_color: 0x7D8FA9
+                              text: "ug/m3"
+                              align: BOTTOM_RIGHT
+                    - obj:
+                        styles: card_style
+                        width: 49%
+                        height: 104
+                        widgets:
+                          - label:
+                              styles: title_style
+                              text: "\U000F05A8 网关光照"
+                              align: TOP_LEFT
+                          - label:
+                              id: val_illum
+                              styles: value_style
+                              text: "--"
+                              align: BOTTOM_LEFT
+              - obj:
+                  styles: card_style
+                  width: 100%
+                  height: 104
+                  widgets:
+                    - label:
+                        styles: title_style
+                        text: "\U000F0079 UPS 电量"
+                        align: TOP_LEFT
+                    - label:
+                        id: val_ups
+                        text_font: cn24
+                        text_color: 0x34D399
+                        text: "--"
+                        align: TOP_RIGHT
+                    - bar:
+                        id: bar_ups
+                        width: 100%
+                        height: 14
+                        align: BOTTOM_MID
+                        y: -4
+                        min_value: 0
+                        max_value: 100
+                        value: 0
+                        bg_color: 0x1E293B
+                        indicator:
+                          bg_color: 0x34D399
+          # ============ 控制：灯 / 继电器 ============
+          - name: "\U000F0335 控制"
+            id: tab_ctrl
+            scrollbar_mode: "OFF"
+            scroll_dir: NONE
+            layout:
+              type: flex
+              flex_flow: COLUMN
+              pad_row: 8
+            widgets:
+              - obj:
+                  width: 100%
+                  height: 100
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  layout:
+                    type: flex
+                    flex_flow: ROW
+                    pad_column: 8
+                  widgets:
+                    - button:
+                        id: btn_living
+                        width: 49%
+                        height: 100
+                        radius: 18
+                        bg_color: 0x101828
+                        border_width: 1
+                        border_color: 0x1E293B
+                        checked:
+                          bg_color: 0x0369A1
+                          border_color: 0x38BDF8
+                        widgets:
+                          - label:
+                              id: btn_living_icon
+                              text_font: mdi24
+                              text_color: 0x8FA3BF
+                              text: "\U000F0769"
+                              align: TOP_MID
+                              y: 14
+                          - label:
+                              text_font: cn20
+                              text_color: 0xF8FAFC
+                              text: "客厅顶灯"
+                              align: BOTTOM_MID
+                              y: -14
+                        on_click:
+                          - switch.toggle: sw_living
+                    - button:
+                        id: btn_bedroom
+                        width: 49%
+                        height: 100
+                        radius: 18
+                        bg_color: 0x101828
+                        border_width: 1
+                        border_color: 0x1E293B
+                        checked:
+                          bg_color: 0x0369A1
+                          border_color: 0x38BDF8
+                        widgets:
+                          - label:
+                              id: btn_bedroom_icon
+                              text_font: mdi24
+                              text_color: 0x8FA3BF
+                              text: "\U000F0769"
+                              align: TOP_MID
+                              y: 14
+                          - label:
+                              text_font: cn20
+                              text_color: 0xF8FAFC
+                              text: "主卧顶灯"
+                              align: BOTTOM_MID
+                              y: -14
+                        on_click:
+                          - switch.toggle: sw_bedroom
+              - obj:
+                  width: 100%
+                  height: 100
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  layout:
+                    type: flex
+                    flex_flow: ROW
+                    pad_column: 8
+                  widgets:
+                    - button:
+                        id: btn_relay1
+                        width: 49%
+                        height: 100
+                        radius: 18
+                        bg_color: 0x101828
+                        border_width: 1
+                        border_color: 0x1E293B
+                        checked:
+                          bg_color: 0x0369A1
+                          border_color: 0x38BDF8
+                        widgets:
+                          - label:
+                              text_font: mdi24
+                              text_color: 0x8FA3BF
+                              text: "\U000F0425"
+                              align: TOP_MID
+                              y: 14
+                          - label:
+                              text_font: cn20
+                              text_color: 0xF8FAFC
+                              text: "继电器 1"
+                              align: BOTTOM_MID
+                              y: -14
+                        on_click:
+                          - switch.toggle: relay1
+                    - button:
+                        id: btn_relay2
+                        width: 49%
+                        height: 100
+                        radius: 18
+                        bg_color: 0x101828
+                        border_width: 1
+                        border_color: 0x1E293B
+                        checked:
+                          bg_color: 0x0369A1
+                          border_color: 0x38BDF8
+                        widgets:
+                          - label:
+                              text_font: mdi24
+                              text_color: 0x8FA3BF
+                              text: "\U000F0425"
+                              align: TOP_MID
+                              y: 14
+                          - label:
+                              text_font: cn20
+                              text_color: 0xF8FAFC
+                              text: "继电器 2"
+                              align: BOTTOM_MID
+                              y: -14
+                        on_click:
+                          - switch.toggle: relay2
+              - obj:
+                  width: 100%
+                  height: 100
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  layout:
+                    type: flex
+                    flex_flow: ROW
+                    pad_column: 8
+                  widgets:
+                    - button:
+                        id: btn_relay3
+                        width: 49%
+                        height: 100
+                        radius: 18
+                        bg_color: 0x101828
+                        border_width: 1
+                        border_color: 0x1E293B
+                        checked:
+                          bg_color: 0x0369A1
+                          border_color: 0x38BDF8
+                        widgets:
+                          - label:
+                              text_font: mdi24
+                              text_color: 0x8FA3BF
+                              text: "\U000F0425"
+                              align: TOP_MID
+                              y: 14
+                          - label:
+                              text_font: cn20
+                              text_color: 0xF8FAFC
+                              text: "继电器 3"
+                              align: BOTTOM_MID
+                              y: -14
+                        on_click:
+                          - switch.toggle: relay3
+                    - button:
+                        id: btn_alloff
+                        width: 49%
+                        height: 100
+                        radius: 16
+                        bg_color: 0x2A1220
+                        border_width: 0
+                        widgets:
+                          - label:
+                              text_font: mdi24
+                              text_color: 0xFB7185
+                              text: "\U000F0425"
+                              align: TOP_MID
+                              y: 14
+                          - label:
+                              text_font: cn20
+                              text_color: 0xFB7185
+                              text: "全部关闭"
+                              align: BOTTOM_MID
+                              y: -14
+                        on_click:
+                          - switch.turn_off: sw_living
+                          - switch.turn_off: sw_bedroom
+                          - switch.turn_off: relay1
+                          - switch.turn_off: relay2
+                          - switch.turn_off: relay3
+          # ============ 能源：功率 / 用电 / UPS ============
+          - name: "\U000F0241 能源"
+            id: tab_energy
+            scrollbar_mode: "OFF"
+            scroll_dir: NONE
+            layout:
+              type: flex
+              flex_flow: COLUMN
+              pad_row: 8
+            widgets:
+              - obj:
+                  width: 100%
+                  height: 190
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  layout:
+                    type: flex
+                    flex_flow: ROW
+                    pad_column: 8
+                  widgets:
+                    - obj:
+                        styles: card_style
+                        width: 49%
+                        height: 190
+                        widgets:
+                          - label:
+                              styles: title_style
+                              text: "\U000F042A 打印机功率"
+                              align: TOP_LEFT
+                          - arc:
+                              id: arc_power
+                              width: 130
+                              height: 130
+                              align: CENTER
+                              y: 10
+                              min_value: 0
+                              max_value: 2500
+                              value: 0
+                              adjustable: false
+                              arc_width: 12
+                              arc_color: 0x1E293B
+                              arc_rounded: true
+                              indicator:
+                                arc_color: 0x38BDF8
+                                arc_width: 12
+                              knob:
+                                bg_opa: TRANSP
+                          - label:
+                              id: val_power
+                              text_font: cn24
+                              text_color: 0xF8FAFC
+                              text: "--"
+                              align: CENTER
+                              y: 4
+                          - label:
+                              text_font: cn16
+                              text_color: 0x7D8FA9
+                              text: "W"
+                              align: CENTER
+                              y: 28
+                    - obj:
+                        styles: card_style
+                        width: 49%
+                        height: 190
+                        widgets:
+                          - label:
+                              styles: title_style
+                              text: "\U000F032A 今日用电"
+                              align: TOP_LEFT
+                          - label:
+                              id: val_energy
+                              styles: value_style
+                              text: "--"
+                              align: CENTER
+                              y: -6
+                          - label:
+                              text_font: cn16
+                              text_color: 0x7D8FA9
+                              text: "kWh"
+                              align: CENTER
+                              y: 30
+              - obj:
+                  styles: card_style
+                  width: 100%
+                  height: 104
+                  widgets:
+                    - label:
+                        styles: title_style
+                        text: "\U000F0079 UPS 电量"
+                        align: TOP_LEFT
+                    - label:
+                        id: val_ups_energy
+                        text_font: cn24
+                        text_color: 0x34D399
+                        text: "--"
+                        align: TOP_RIGHT
+                    - bar:
+                        id: bar_ups_energy
+                        width: 100%
+                        height: 14
+                        align: BOTTOM_MID
+                        y: -4
+                        min_value: 0
+                        max_value: 100
+                        value: 0
+                        bg_color: 0x1E293B
+                        indicator:
+                          bg_color: 0x34D399
+          # ============ 设置：状态 / 亮度 / 重启 ============
+          - name: "\U000F0493 设置"
+            id: tab_settings
+            scrollbar_mode: "OFF"
+            scroll_dir: NONE
+            layout:
+              type: flex
+              flex_flow: COLUMN
+              pad_row: 6
+            widgets:
+              - obj:
+                  styles: card_style
+                  width: 100%
+                  height: 150
+                  pad_all: 14
+                  layout:
+                    type: flex
+                    flex_flow: COLUMN
+                    pad_row: 6
+                  widgets:
+                    - label:
+                        text_font: cn16
+                        text_color: 0x8FA3BF
+                        text: !lambda |-
+                          return std::string("WiFi    ") + id(wifi_ssid).state;
+                        id: set_ssid
+                    - label:
+                        id: set_ip
+                        text_font: cn16
+                        text_color: 0x8FA3BF
+                        text: "IP    获取中…"
+                    - label:
+                        id: set_ha_state
+                        text_font: cn16
+                        text_color: 0x8FA3BF
+                        text: "HA    未连接"
+                    - label:
+                        text_font: cn16
+                        text_color: 0x8FA3BF
+                        text: "固件    v${project_version}"
+              - obj:
+                  styles: card_style
+                  width: 100%
+                  height: 74
+                  layout:
+                    type: flex
+                    flex_flow: ROW
+                    flex_align_cross: CENTER
+                    pad_column: 12
+                  widgets:
+                    - label:
+                        text_font: mdi24
+                        text_color: 0xFBBF24
+                        text: "\U000F05A8"
+                    - slider:
+                        id: set_brightness
+                        width: 80%
+                        height: 10
+                        min_value: 5
+                        max_value: 100
+                        value: 80
+                        bg_color: 0x1E293B
+                        indicator:
+                          bg_color: 0x38BDF8
+                        knob:
+                          bg_color: 0xF8FAFC
+                        on_value:
+                          then:
+                            - light.turn_on:
+                                id: backlight
+                                brightness: !lambda "return x / 100.0f;"
+              - label:
+                  text_font: cn16
+                  text_color: 0x7D8FA9
+                  text: "网页配置 / 网页 OTA：浏览器打开本机 IP"
+                  width: 100%
+                  text_align: CENTER
+              - button:
+                  id: btn_restart
+                  width: 100%
+                  height: 56
+                  radius: 18
+                  bg_color: 0x2A1220
+                  border_width: 1
+                  border_color: 0x4C1D2F
+                  widgets:
+                    - label:
+                        text_font: cn20
+                        text_color: 0xFB7185
+                        text: "\U000F0450 重启设备"
+                        align: CENTER
+                  on_click:
+                    - button.press: restart_btn

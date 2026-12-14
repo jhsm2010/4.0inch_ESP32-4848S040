@@ -1,0 +1,34 @@
+name: "ESP32 Remote WebView"
+version: "1.2.0"
+slug: esp32_remote_webview
+description: "无头 Chromium 渲染 HA 前端，JPEG 推流到 ESP32-4848S040 触摸屏，触摸回传；多终端独立页面+权限（远程 WebView）"
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: false
+ports:
+  8099/tcp: 8099
+ports_description:
+  8099/tcp: "面板 JPEG 推流 / 触摸 WebSocket"
+options:
+  ha_url: "http://192.168.1.100:8123"
+  ha_token: ""
+  dashboard: "/lovelace"
+  sessions: "[]"
+  max_sessions: 8
+  max_fps: 10
+  jpeg_quality: 70
+  width: 480
+  height: 480
+schema:
+  ha_url: url
+  ha_token: str
+  dashboard: str
+  sessions: str
+  max_sessions: int(1,16)
+  max_fps: int(1,30)
+  jpeg_quality: int(30,95)
+  width: int(240,1024)
+  height: int(240,1024)

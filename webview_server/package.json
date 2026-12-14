@@ -1,0 +1,15 @@
+{
+  "name": "esp32-remote-webview",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Headless Chromium renders Home Assistant frontend and streams JPEG frames to ESP32-4848S040 panel over WebSocket, with touch injection.",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.49.1",
+    "ws": "^8.18.0"
+  }
+}
